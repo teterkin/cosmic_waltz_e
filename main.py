@@ -1,3 +1,4 @@
+import argparse
 import bisect
 import math
 import os
@@ -21,6 +22,9 @@ MIN_VIEW = 8.0
 AUDIO_TAIL_SEC = 3.0
 SAMPLE_RATE = 44100
 OUTPUT_FILE = "cosmic_waltz_e.mp4"
+HD_WIDTH = 1920
+HD_HEIGHT = 1080
+HD_OUTPUT_FILE = "cosmic_waltz_e_hd.mp4"
 AUDIO_FILE = "temp_audio.wav"
 ROTATION_PERIOD_SEC = 30.0
 CAMERA_MARGIN = 1.15
@@ -307,7 +311,8 @@ def project_point(n, view, spin):
 
 
 def to_screen(x, y, width=WIDTH, height=HEIGHT):
-    return width * 0.5 + x * width * 0.5, height * 0.5 - y * height * 0.5
+    span = min(width, height)
+    return width * 0.5 + x * span * 0.5, height * 0.5 - y * span * 0.5
 
 
 def pulse_strength(age_sec):
@@ -479,13 +484,13 @@ VIDEO_CRF = 18
 AUDIO_BITRATE = "192k"
 
 
-def video_command(output, audio):
+def video_command(output, audio, width=WIDTH, height=HEIGHT):
     return [
         ensure_ffmpeg(),
         "-y",
         "-f", "rawvideo",
         "-pix_fmt", "rgb24",
-        "-s", f"{WIDTH}x{HEIGHT}",
+        "-s", f"{width}x{height}",
         "-r", str(FPS),
         "-i", "-",
         "-i", audio,
@@ -510,16 +515,16 @@ def progress_line(done, total, elapsed):
     return f"[{bar}] {done}/{total} ({done / total * 100:5.1f}%) {elapsed:6.1f}s"
 
 
-def generate(output=OUTPUT_FILE, audio_path=AUDIO_FILE, total_frames=TOTAL_FRAMES):
+def generate(output=OUTPUT_FILE, audio_path=AUDIO_FILE, total_frames=TOTAL_FRAMES, width=WIDTH, height=HEIGHT):
     started = time.perf_counter()
     audio = build_audio()
     write_wav(audio_path, audio)
     views = camera_view_series(total_frames)
-    process = subprocess.Popen(video_command(output, audio_path), stdin=subprocess.PIPE)
+    process = subprocess.Popen(video_command(output, audio_path, width, height), stdin=subprocess.PIPE)
     try:
         for frame in range(total_frames):
-            image = render_frame(frame, views[frame], rotation(frame), appeared_count(frame))
-            image = image.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+            image = render_frame(frame, views[frame], rotation(frame), appeared_count(frame), width=width, height=height)
+            image = image.resize((width, height), Image.Resampling.LANCZOS)
             process.stdin.write(image.tobytes())
             if frame % PROGRESS_EVERY == 0 or frame == total_frames - 1:
                 print(progress_line(frame + 1, total_frames, time.perf_counter() - started), flush=True)
@@ -532,8 +537,10 @@ def generate(output=OUTPUT_FILE, audio_path=AUDIO_FILE, total_frames=TOTAL_FRAME
     return output
 
 
-def main():
-    output = generate()
+def main(argv=None):
+    args = parse_args(argv)
+    width, height, output = output_config(args.hd)
+    generate(output=output, width=width, height=height)
     print(f"wrote {output}")
 
 
@@ -742,6 +749,18 @@ def wrap_text(text, font, max_width):
     if current:
         lines.append(current)
     return lines
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Cosmic waltz of the number e")
+    parser.add_argument("--hd", action="store_true", help="render 1920x1080 instead of 1080x1080")
+    return parser.parse_args(argv)
+
+
+def output_config(hd):
+    if hd:
+        return HD_WIDTH, HD_HEIGHT, HD_OUTPUT_FILE
+    return WIDTH, HEIGHT, OUTPUT_FILE
 
 
 if __name__ == "__main__":

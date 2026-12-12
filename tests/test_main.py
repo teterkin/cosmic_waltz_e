@@ -537,6 +537,45 @@ def test_final_footer_renders_in_muted_blue_below_heading():
     assert int(first_diff[band].sum()) == 0
 
 
+def test_generate_and_main_thread_the_frame_size(monkeypatch):
+    calls = {}
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdin = self
+            self.returncode = 0
+
+        def write(self, data):
+            calls["bytes"] = len(data)
+
+        def close(self):
+            pass
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(main, "build_audio", lambda: np.zeros((10, 2)))
+    monkeypatch.setattr(main, "write_wav", lambda path, audio: None)
+    monkeypatch.setattr(main, "camera_view_series", lambda n_frames: [8.0] * n_frames)
+    monkeypatch.setattr(main, "sparks_at", lambda frame: [])
+    monkeypatch.setattr(main.subprocess, "Popen", lambda command, stdin: FakeProcess())
+    monkeypatch.setattr(main, "video_command", lambda output, audio, width=0, height=0: calls.update(size=(width, height)) or ["ffmpeg"])
+    monkeypatch.setattr(
+        main,
+        "render_frame",
+        lambda frame, view, spin, count, width=0, height=0: calls.update(render=(width, height)) or main.Image.new("RGB", (width, height)),
+    )
+    main.generate(output="hd.mp4", audio_path="a.wav", total_frames=1, width=1920, height=1080)
+    assert calls["size"] == (1920, 1080)
+    assert calls["render"] == (1920, 1080)
+    assert calls["bytes"] == 1920 * 1080 * 3
+
+    recorded = {}
+    monkeypatch.setattr(main, "generate", lambda **kwargs: recorded.update(kwargs) or "hd.mp4")
+    main.main(["--hd"])
+    assert recorded == {"output": main.HD_OUTPUT_FILE, "width": 1920, "height": 1080}
+
+
 def test_script_entry_point_is_last_definition():
     from pathlib import Path
 
@@ -559,3 +598,24 @@ def test_spark_particles_are_deterministic_and_palanced():
     assert colors.count((0x00, 0xF0, 0xFF)) == 24
     assert colors[0] == (0xFF, 0xD7, 0x00)
     assert colors[1] == (0x00, 0xF0, 0xFF)
+
+
+def test_hd_flag_selects_configuration():
+    assert main.parse_args([]).hd is False
+    assert main.parse_args(["--hd"]).hd is True
+    assert main.output_config(False) == (1080, 1080, main.OUTPUT_FILE)
+    assert main.output_config(True) == (1920, 1080, main.HD_OUTPUT_FILE)
+    assert main.HD_OUTPUT_FILE == "cosmic_waltz_e_hd.mp4"
+
+
+def test_projection_stays_circular_on_wide_frames():
+    assert main.to_screen(0.0, 0.0, 1920, 1080) == (960.0, 540.0)
+    assert main.to_screen(1.0, 0.0, 1920, 1080) == (1500.0, 540.0)
+    assert main.to_screen(-1.0, 0.0, 1920, 1080) == (420.0, 540.0)
+    assert main.to_screen(0.0, 1.0, 1920, 1080) == (960.0, 0.0)
+
+
+def test_video_command_encodes_requested_size():
+    hd = " ".join(main.video_command("out.mp4", "audio.wav", 1920, 1080))
+    assert "1920x1080" in hd
+    assert main.video_command("out.mp4", "audio.wav")[-1] == "out.mp4"
