@@ -1,6 +1,6 @@
 [project]
 name = "space-waltz"
-version = "0.1.0"
+version = "0.2.0"
 description = "Procedural audiovisual generator: the waltz of the number e"
 requires-python = ">=3.10"
 license = { text = "MIT" }
