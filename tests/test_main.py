@@ -498,6 +498,45 @@ def test_last_frame_is_black_and_the_fade_darkens():
     assert int(np.asarray(black).max()) <= 2
 
 
+def test_final_card_carries_repository_footer():
+    final = main.active_card(88.0)
+    assert final[6] == "github.com/teterkin/cosmic_waltz_e"
+    assert final[7] == 26
+    for card in main.TITLE_CARDS[:-1]:
+        assert card[6] is None
+
+
+def test_final_footer_renders_in_muted_blue_below_heading():
+    views = main.camera_view_series()
+
+    def shot(frame, with_titles):
+        return np.asarray(
+            main.render_frame(
+                frame,
+                views[frame],
+                main.rotation(frame),
+                main.appeared_count(frame),
+                width=512,
+                height=512,
+                supersample=2,
+                with_titles=with_titles,
+            )
+        ).astype(int)
+
+    band_top = int(0.72 * 1024 + 48 * 1.35 + main.FOOTER_GAP_PX)
+    band = slice(band_top - 4, band_top + 34)
+    final = shot(2650, True)
+    final_plain = shot(2650, False)
+    final_diff = np.abs(final - final_plain).sum(axis=2) > 12
+    assert int(final_diff[band].sum()) > 100
+    colors = final[band][final_diff[band]]
+    assert colors[:, 2].mean() - colors[:, 0].mean() > 10
+    first = shot(90, True)
+    first_plain = shot(90, False)
+    first_diff = np.abs(first - first_plain).sum(axis=2) > 12
+    assert int(first_diff[band].sum()) == 0
+
+
 def test_script_entry_point_is_last_definition():
     from pathlib import Path
 

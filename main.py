@@ -346,11 +346,15 @@ HUD_MARGIN = 40
 HUD_SUBSCRIPT_SIZE = 24
 
 
-def draw_centered(draw, text, font, top, width, alpha):
+FOOTER_COLOR = (0x9F, 0xB4, 0xC8)
+FOOTER_GAP_PX = 40
+
+
+def draw_centered(draw, text, font, top, width, alpha, color=TITLE_COLOR):
     text_width = font.getlength(text)
     x = (width - text_width) / 2.0
     draw.text((x + 3, top + 3), text, font=font, fill=SHADOW_COLOR + (int(SHADOW_ALPHA * alpha),))
-    draw.text((x, top), text, font=font, fill=TITLE_COLOR + (int(255 * alpha),))
+    draw.text((x, top), text, font=font, fill=color + (int(255 * alpha),))
 
 
 def draw_titles(image, frame):
@@ -371,6 +375,9 @@ def draw_titles(image, frame):
         for line in wrap_text(card[3], font, TITLE_TEXT_WIDTH):
             draw_centered(draw, line, font, top, width, alpha)
             top += card[5] * 1.45
+    if card[6]:
+        top += FOOTER_GAP_PX
+        draw_centered(draw, card[6], load_font(card[7]), top, width, alpha, FOOTER_COLOR)
     return image
 
 
@@ -618,7 +625,7 @@ def sparks_at(frame):
 
 
 TITLE_CARDS = (
-    (0.0, 7.0, "КОСМИЧЕСКИЙ ВАЛЬС ЧИСЛА e", "Математика непрерывного роста в ритме 3/4", 96, 38),
+    (0.0, 7.0, "КОСМИЧЕСКИЙ ВАЛЬС ЧИСЛА e", "Математика непрерывного роста в ритме 3/4", 96, 38, None, 26),
     (
         12.0,
         26.0,
@@ -628,6 +635,8 @@ TITLE_CARDS = (
         "в ритме раз-два-три.",
         96,
         36,
+        None,
+        26,
     ),
     (
         34.0,
@@ -637,8 +646,19 @@ TITLE_CARDS = (
         "старшие — мелодию, а переходы разрядов вызывают переливы арфы.",
         96,
         36,
+        None,
+        26,
     ),
-    (86.0, 93.0, "243 числа (3⁵) • 81 такт • D major", None, 48, 36),
+    (
+        86.0,
+        93.0,
+        "243 числа (3⁵) • 81 такт • D major",
+        None,
+        48,
+        36,
+        "github.com/teterkin/cosmic_waltz_e",
+        26,
+    ),
 )
 
 
