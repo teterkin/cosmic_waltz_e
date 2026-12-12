@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 temp_audio.wav
 cosmic_waltz_e.mp4
+cosmic_waltz_e.mp4.bak

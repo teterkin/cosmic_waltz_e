@@ -104,3 +104,7 @@ seed), wet 25% / dry 75%, через `scipy.signal.fftconvolve`.
 Версии зависимостей зафиксированы в `requirements.txt`. История изменений —
 в `CHANGELOG.md`; версия проекта хранится в `VERSION` и совпадает с верхней
 записью changelog и тегом `vX.Y.Z`.
+
+## Лицензия
+
+MIT — см. [LICENSE](LICENSE).
