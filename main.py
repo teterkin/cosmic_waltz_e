@@ -322,14 +322,32 @@ def point_alpha(age_sec):
     return int(round(255 * (0.75 + 0.25 * pulse_strength(age_sec))))
 
 
+SPARK_COUNT = 48
+SPARK_SEED_BASE = 1000
+SPARK_SPEED_MIN = 0.55
+SPARK_SPEED_MAX = 1.0
+SPARK_SIZE_MIN_PX = 2.0
+SPARK_SIZE_MAX_PX = 5.0
+SPARK_COLORS = ((0xFF, 0xD7, 0x00), (0x00, 0xF0, 0xFF))
+
 GLOW_ALPHA = 45
 GLOW_RADIUS_FACTOR = 3.0
 GLOW_DOWNSCALE = 4
 
 
-def render_frame(frame, view, spin, count, width=WIDTH, height=HEIGHT, supersample=SUPERSAMPLE):
+def render_frame(frame, view, spin, count, width=WIDTH, height=HEIGHT, supersample=SUPERSAMPLE, with_sparks=True):
     size = (width * supersample, height * supersample)
     base = Image.new("RGB", size, BACKGROUND)
+    sparks = Image.new("RGBA", size, (0, 0, 0, 0))
+    sparks_draw = ImageDraw.Draw(sparks)
+    if with_sparks:
+        for x, y, size_px, color, alpha in reversed(sparks_at(frame)):
+            spark_x, spark_y = to_screen(x, y, size[0], size[1])
+            spark_radius = size_px * supersample
+            sparks_draw.ellipse(
+                [spark_x - spark_radius, spark_y - spark_radius, spark_x + spark_radius, spark_y + spark_radius],
+                fill=color + (alpha,),
+            )
     glow_size = (max(1, size[0] // GLOW_DOWNSCALE), max(1, size[1] // GLOW_DOWNSCALE))
     glow = Image.new("RGBA", glow_size, (0, 0, 0, 0))
     core = Image.new("RGBA", size, (0, 0, 0, 0))
@@ -352,7 +370,8 @@ def render_frame(frame, view, spin, count, width=WIDTH, height=HEIGHT, supersamp
             [sx - radius, sy - radius, sx + radius, sy + radius],
             fill=color + (point_alpha(age),),
         )
-    image = Image.alpha_composite(base.convert("RGBA"), glow.resize(size, Image.Resampling.BILINEAR))
+    image = Image.alpha_composite(base.convert("RGBA"), sparks)
+    image = Image.alpha_composite(image, glow.resize(size, Image.Resampling.BILINEAR))
     image = Image.alpha_composite(image, core)
     return image.convert("RGB")
 
@@ -481,6 +500,43 @@ def pan_gains(pan):
 def lowpass(signal, cutoff, sample_rate=SAMPLE_RATE):
     coefficient = 1.0 - math.exp(-2.0 * math.pi * cutoff / sample_rate)
     return lfilter([coefficient], [1.0, coefficient - 1.0], signal)
+
+
+def spark_color(index):
+    return SPARK_COLORS[index % len(SPARK_COLORS)]
+
+
+def spark_particles(n):
+    rng = np.random.default_rng(SPARK_SEED_BASE + n)
+    angles = rng.uniform(0.0, 2.0 * math.pi, SPARK_COUNT)
+    speeds = rng.uniform(SPARK_SPEED_MIN, SPARK_SPEED_MAX, SPARK_COUNT)
+    sizes = rng.uniform(SPARK_SIZE_MIN_PX, SPARK_SIZE_MAX_PX, SPARK_COUNT)
+    return np.stack((angles, speeds, sizes), axis=1)
+
+
+def spark_position(angle, speed, progress):
+    radius = speed * (1.0 - (1.0 - progress) ** 2)
+    return radius * math.cos(angle), radius * math.sin(angle)
+
+
+def spark_alpha(progress):
+    return int(round(255.0 * (1.0 - progress)))
+
+
+SPARK_LIFE_FRAMES = int(round(3.0 * BEAT_SEC * FPS))
+
+
+def sparks_at(frame):
+    sparks = []
+    for n in CLIMAX_POINTS:
+        start = onset_frame(n)
+        if frame < start or frame >= start + SPARK_LIFE_FRAMES:
+            continue
+        progress = (frame - start) / (SPARK_LIFE_FRAMES - 1)
+        for index, (angle, speed, size) in enumerate(spark_particles(n)):
+            x, y = spark_position(angle, speed, progress)
+            sparks.append((x, y, size, spark_color(index), spark_alpha(progress)))
+    return sparks
 
 
 if __name__ == "__main__":

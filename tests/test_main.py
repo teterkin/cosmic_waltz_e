@@ -279,9 +279,101 @@ def test_arpeggio_is_ten_rising_chord_tones():
             assert midi % 12 in chord
 
 
+def test_spark_wave_decelerates_and_fades():
+    assert main.spark_alpha(0.0) == 255
+    assert main.spark_alpha(1.0) == 0
+    assert main.spark_alpha(0.5) < 255
+    for angle, speed, size in main.spark_particles(9):
+        x0, y0 = main.spark_position(angle, speed, 0.0)
+        assert x0 == pytest.approx(0.0)
+        assert y0 == pytest.approx(0.0)
+        x1, y1 = main.spark_position(angle, speed, 1.0)
+        assert math.hypot(x1, y1) == pytest.approx(speed)
+        assert abs(x1) <= 1.0
+        assert abs(y1) <= 1.0
+        xh, yh = main.spark_position(angle, speed, 0.5)
+        assert math.hypot(xh, yh) > speed * 0.5
+
+
+def test_sparks_live_exactly_one_bar_per_climax():
+    assert main.SPARK_LIFE_FRAMES == round(3 * main.BEAT_SEC * main.FPS)
+    for n in main.CLIMAX_POINTS:
+        start = main.onset_frame(n)
+        assert len(main.sparks_at(start)) == main.SPARK_COUNT
+        assert len(main.sparks_at(start + main.SPARK_LIFE_FRAMES - 1)) == main.SPARK_COUNT
+        assert main.sparks_at(start + main.SPARK_LIFE_FRAMES) == []
+        assert main.sparks_at(start - 1) == []
+        assert main.sparks_at(start)[0][4] == 255
+    assert main.sparks_at(500) == []
+
+
+def changed_pixels(first, second):
+    left = np.asarray(first).astype(int)
+    right = np.asarray(second).astype(int)
+    return int((np.abs(left - right).sum(axis=2) > 0).sum())
+
+
+def test_sparks_render_only_on_climax_frames():
+    views = main.camera_view_series()
+
+    def shot(frame, with_sparks):
+        return main.render_frame(
+            frame,
+            views[frame],
+            main.rotation(frame),
+            main.appeared_count(frame),
+            width=256,
+            height=256,
+            supersample=2,
+            with_sparks=with_sparks,
+        )
+
+    assert shot(500, True).tobytes() == shot(500, False).tobytes()
+    assert shot(1200, True).tobytes() == shot(1200, False).tobytes()
+    assert shot(100, True).tobytes() != shot(100, False).tobytes()
+
+
+def test_spark_ring_spreads_under_the_spiral_stars():
+    views = main.camera_view_series()
+
+    def shot(frame, with_sparks):
+        return main.render_frame(
+            frame,
+            views[frame],
+            main.rotation(frame),
+            main.appeared_count(frame),
+            width=256,
+            height=256,
+            supersample=2,
+            with_sparks=with_sparks,
+        )
+
+    early = changed_pixels(shot(101, True), shot(101, False))
+    late = changed_pixels(shot(120, True), shot(120, False))
+    assert late > early
+    red, green, blue = shot(100, True).getpixel((256, 256))
+    assert blue > 150 and green > 150 and red < 120
+
+
 def test_script_entry_point_is_last_definition():
     from pathlib import Path
 
     lines = [line.strip() for line in Path(main.__file__).read_text().splitlines() if line.strip()]
     assert lines[-2] == 'if __name__ == "__main__":'
     assert lines[-1] == "main()"
+
+
+def test_spark_particles_are_deterministic_and_palanced():
+    first = main.spark_particles(9)
+    assert np.array_equal(first, main.spark_particles(9))
+    assert not np.array_equal(first, main.spark_particles(27))
+    assert len(first) == main.SPARK_COUNT == 48
+    angles, speeds, sizes = first[:, 0], first[:, 1], first[:, 2]
+    assert np.all((angles >= 0.0) & (angles < 2 * math.pi))
+    assert np.all((speeds >= 0.55) & (speeds <= 1.0))
+    assert np.all((sizes >= 2.0) & (sizes <= 5.0))
+    colors = [main.spark_color(index) for index in range(main.SPARK_COUNT)]
+    assert colors.count((0xFF, 0xD7, 0x00)) == 24
+    assert colors.count((0x00, 0xF0, 0xFF)) == 24
+    assert colors[0] == (0xFF, 0xD7, 0x00)
+    assert colors[1] == (0x00, 0xF0, 0xFF)
