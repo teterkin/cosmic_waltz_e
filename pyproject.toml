@@ -1,0 +1,14 @@
+[project]
+name = "space-waltz"
+version = "0.1.0"
+description = "Procedural audiovisual generator: the waltz of the number e"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy==2.5.5",
+    "pillow==13.0.0",
+    "scipy==1.18.1",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
