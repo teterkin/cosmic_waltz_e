@@ -8,6 +8,7 @@ import time
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy.io import wavfile
+from scipy.signal import fftconvolve, lfilter
 
 N_POINTS = 243
 BPM = 162.0
@@ -73,22 +74,30 @@ def gain_for_digit(digit):
     return 1.0 if digit == 0 else 0.55
 
 
-PENTATONIC_SEMITONES = (0, 3, 5, 7, 10)
-BASE_FREQ = 220.0
+CHORDS = {
+    "I": (2, 6, 9),
+    "V7": (9, 1, 4, 7),
+    "IV": (7, 11, 2),
+}
+PROGRESSION = ("I", "V7", "V7", "I", "IV", "I", "V7", "I")
+CHORD_OCTAVE = 4
+
+
+def chord_for_bar(bar):
+    return CHORDS[PROGRESSION[bar % len(PROGRESSION)]]
+
+
+def midi_to_freq(pitch_class, octave):
+    return 440.0 * 2.0 ** (((octave + 1) * 12 + pitch_class - 69) / 12.0)
+
+
+def bar_chord(bar):
+    return tuple(sorted(midi_to_freq(pc, CHORD_OCTAVE) for pc in chord_for_bar(bar)[:3]))
 
 
 def digit_at(n, index):
     digits = ternary_digits(n)
     return digits[index] if index < len(digits) else 0
-
-
-def note_index(n):
-    return (digit_at(n, 1) + digit_at(n, 2)) % 5
-
-
-def note_frequency(n):
-    semitone = PENTATONIC_SEMITONES[note_index(n)] + 12 * (digit_at(n, 3) % 2)
-    return BASE_FREQ * 2.0 ** (semitone / 12.0)
 
 
 ADSR_ATTACK = 0.08
@@ -97,57 +106,157 @@ ADSR_SUSTAIN = 0.6
 ADSR_RELEASE = 0.25
 
 
-def adsr_envelope(length):
-    attack = max(1, int(length * ADSR_ATTACK))
-    decay = max(1, int(length * ADSR_DECAY))
-    release = max(1, int(length * ADSR_RELEASE))
-    env = np.full(length, ADSR_SUSTAIN, dtype=np.float64)
-    head = min(attack, length)
+HARMONICS = (1.0, 0.5, 0.3, 0.2)
+CHORD_DURATION_SEC = 0.18
+MELODY_VIBRATO_HZ = 5.0
+MELODY_VIBRATO_DEPTH = 0.02
+BASS_CUTOFF_HZ = 250.0
+
+
+def adsr_envelope(
+    length,
+    attack=ADSR_ATTACK,
+    decay=ADSR_DECAY,
+    sustain=ADSR_SUSTAIN,
+    release=ADSR_RELEASE,
+):
+    attack_len = max(1, int(length * attack))
+    decay_len = max(1, int(length * decay))
+    release_len = max(1, int(length * release))
+    env = np.full(length, sustain, dtype=np.float64)
+    head = min(attack_len, length)
     env[:head] = np.linspace(0.0, 1.0, head, endpoint=False)
-    decay_end = min(head + decay, length)
+    decay_end = min(head + decay_len, length)
     if decay_end > head:
-        env[head:decay_end] = np.linspace(1.0, ADSR_SUSTAIN, decay_end - head, endpoint=False)
-    tail_start = max(0, length - release)
+        env[head:decay_end] = np.linspace(1.0, sustain, decay_end - head, endpoint=False)
+    tail_start = max(0, length - release_len)
     if tail_start < length - 1:
         env[tail_start:] = np.linspace(env[tail_start], 0.0, length - tail_start)
     env[-1] = 0.0
     return env
 
 
-def synth_note(freq, gain, duration, sample_rate=SAMPLE_RATE):
+def synth_voice(
+    freq,
+    gain,
+    duration,
+    attack=ADSR_ATTACK,
+    decay=ADSR_DECAY,
+    sustain=ADSR_SUSTAIN,
+    release=ADSR_RELEASE,
+    vibrato_hz=0.0,
+    vibrato_depth=0.0,
+    harmonics=HARMONICS,
+    sample_rate=SAMPLE_RATE,
+):
     length = int(round(duration * sample_rate))
     t = np.arange(length, dtype=np.float64) / sample_rate
-    tone = (
-        0.6 * np.sin(2.0 * np.pi * freq * t)
-        + 0.25 * np.sin(4.0 * np.pi * freq * t)
-        + 0.15 * np.sin(6.0 * np.pi * freq * t)
+    phase = 2.0 * np.pi * freq * t
+    if vibrato_depth:
+        phase += vibrato_depth * np.sin(2.0 * np.pi * vibrato_hz * t)
+    tone = sum(weight * np.sin((index + 1) * phase) for index, weight in enumerate(harmonics))
+    total_weight = sum(harmonics)
+    env = adsr_envelope(length, attack, decay, sustain, release)
+    return gain * tone / total_weight * env
+
+
+def bass_voice(freq, gain, duration):
+    return lowpass(synth_voice(freq, gain, duration, attack=0.05, decay=0.25, sustain=0.45, release=0.35), BASS_CUTOFF_HZ)
+
+
+def chord_voice(freq, gain, duration=CHORD_DURATION_SEC):
+    return synth_voice(
+        freq,
+        gain,
+        duration,
+        attack=0.004,
+        decay=0.06,
+        sustain=0.2,
+        release=0.12,
+        harmonics=(1.0, 0.35, 0.1, 0.05),
     )
-    return 0.9 * gain * tone * adsr_envelope(length)
 
 
-ECHO_DELAY_SEC = 0.22
-ECHO_GAIN = 0.28
-SECOND_ECHO_GAIN = 0.12
+def melody_voice(freq, gain, duration, vibrato_hz=MELODY_VIBRATO_HZ, vibrato_depth=MELODY_VIBRATO_DEPTH):
+    return synth_voice(
+        freq,
+        gain,
+        duration,
+        attack=0.06,
+        decay=0.1,
+        sustain=0.7,
+        release=0.25,
+        vibrato_hz=vibrato_hz,
+        vibrato_depth=vibrato_depth,
+        harmonics=(1.0, 0.4, 0.2, 0.1),
+    )
 
 
-def build_audio(with_echo=True):
+HALL_IR_SEC = 2.4
+HALL_WET = 0.25
+HALL_SEED = 7
+BASS_GAIN = 0.9
+CHORD_GAIN = 0.3
+MELODY_GAIN = 0.5
+ARPEGGIO_GAIN = 0.45
+BASS_PAN = 0.0
+MELODY_PAN = 0.15
+CHORD_PANS = (-0.25, 0.0, 0.25)
+BAR_SEC = 3.0 * BEAT_SEC
+
+
+def bass_note(n):
+    return midi_to_freq(chord_for_bar(n // 3)[0], 2)
+
+
+def add_panned(buf, signal, start, pan):
+    left, right = pan_gains(pan)
+    end = min(start + len(signal), len(buf))
+    if end <= start:
+        return
+    chunk = signal[: end - start]
+    buf[start:end, 0] += chunk * left
+    buf[start:end, 1] += chunk * right
+
+
+def hall_impulse(seconds=HALL_IR_SEC, seed=HALL_SEED, sample_rate=SAMPLE_RATE):
+    length = int(round(seconds * sample_rate))
+    rng = np.random.default_rng(seed)
+    decay = np.exp(-np.arange(length) / (0.35 * sample_rate))
+    noise = rng.standard_normal((length, 2))
+    impulse = noise * decay[:, None]
+    impulse[0] = 1.0
+    return impulse / np.abs(impulse).max()
+
+
+def apply_hall(audio, wet=HALL_WET):
+    impulse = hall_impulse()
+    wet_channels = [
+        fftconvolve(audio[:, channel], impulse[:, channel])[: len(audio)]
+        for channel in range(2)
+    ]
+    return (1.0 - wet) * audio + wet * np.stack(wet_channels, axis=1)
+
+
+def build_audio(with_reverb=True):
     total = int(round(DURATION_SEC * SAMPLE_RATE))
-    buf = np.zeros(total, dtype=np.float64)
+    buf = np.zeros((total, 2), dtype=np.float64)
     for n in range(N_POINTS):
-        start = int(round(n * BEAT_SEC * SAMPLE_RATE))
+        start = int(round(event_time(n) * SAMPLE_RATE))
         digit = digit_at(n, 0)
-        freq = note_frequency(n)
-        note = synth_note(freq, gain_for_digit(digit), BEAT_SEC)
-        end = min(start + len(note), total)
-        buf[start:end] += note[: end - start]
+        gain = gain_for_digit(digit)
+        add_panned(buf, melody_voice(melody_note(n), MELODY_GAIN * gain, BEAT_SEC), start, MELODY_PAN)
         if digit == 0:
-            bass = synth_note(freq / 2.0, 0.5, BEAT_SEC)
-            buf[start:end] += bass[: end - start]
-    if with_echo:
-        dry = buf.copy()
-        delay = int(round(ECHO_DELAY_SEC * SAMPLE_RATE))
-        buf[delay:] += ECHO_GAIN * dry[:-delay]
-        buf[2 * delay:] += SECOND_ECHO_GAIN * dry[: -2 * delay]
+            add_panned(buf, bass_voice(bass_note(n), BASS_GAIN * gain, BEAT_SEC), start, BASS_PAN)
+        else:
+            for index, freq in enumerate(bar_chord(n // 3)):
+                add_panned(buf, chord_voice(freq, CHORD_GAIN * gain), start, CHORD_PANS[index])
+        if is_climax(n):
+            step = int(round(BAR_SEC / ARPEGGIO_NOTES * SAMPLE_RATE))
+            for index, freq in enumerate(arpeggio_notes(n)):
+                add_panned(buf, chord_voice(freq, ARPEGGIO_GAIN), start + index * step, -0.2 + 0.04 * index)
+    if with_reverb:
+        buf = apply_hall(buf)
     peak = np.abs(buf).max()
     if peak > 0.99:
         buf *= 0.99 / peak
@@ -158,8 +267,16 @@ def write_wav(path, audio):
     wavfile.write(path, SAMPLE_RATE, np.int16(np.round(audio * 32767)))
 
 
+RUBATO_EARLY = 0.13
+
+
+def event_time(n):
+    shift = RUBATO_EARLY * BEAT_SEC if digit_at(n, 0) == 1 else 0.0
+    return n * BEAT_SEC - shift
+
+
 def onset_frame(n):
-    return int(round(n * BEAT_SEC * FPS))
+    return int(round(event_time(n) * FPS))
 
 
 def rotation(frame):
@@ -314,6 +431,56 @@ def generate(output=OUTPUT_FILE, audio_path=AUDIO_FILE, total_frames=TOTAL_FRAME
 def main():
     output = generate()
     print(f"wrote {output}")
+
+
+
+
+MELODY_OCTAVE = 5
+
+
+CLIMAX_POINTS = (9, 27, 81, 162)
+ARPEGGIO_NOTES = 10
+
+
+def is_climax(n):
+    return n in CLIMAX_POINTS
+
+
+def octave_shift(n):
+    return 1 if n > 0 and n % 9 == 0 else 0
+
+
+def melody_octave(n):
+    return MELODY_OCTAVE + octave_shift(n)
+
+
+def arpeggio_notes(n):
+    chord = sorted(chord_for_bar(n // 3))
+    notes = []
+    octave = CHORD_OCTAVE
+    while len(notes) < ARPEGGIO_NOTES:
+        for pitch_class in chord:
+            notes.append(midi_to_freq(pitch_class, octave))
+            if len(notes) == ARPEGGIO_NOTES:
+                break
+        octave += 1
+    return tuple(notes)
+
+
+def melody_note(n):
+    chord = chord_for_bar(n // 3)
+    index = (digit_at(n, 1) + digit_at(n, 2) + digit_at(n, 3)) % len(chord)
+    return midi_to_freq(chord[index], melody_octave(n))
+
+
+def pan_gains(pan):
+    angle = (pan + 1.0) * math.pi / 4.0
+    return math.cos(angle), math.sin(angle)
+
+
+def lowpass(signal, cutoff, sample_rate=SAMPLE_RATE):
+    coefficient = 1.0 - math.exp(-2.0 * math.pi * cutoff / sample_rate)
+    return lfilter([coefficient], [1.0, coefficient - 1.0], signal)
 
 
 if __name__ == "__main__":

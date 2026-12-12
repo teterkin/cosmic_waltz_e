@@ -36,25 +36,8 @@ def test_low_digit_drives_color_and_gain():
     assert main.gain_for_digit(2) == pytest.approx(0.55)
 
 
-def test_note_index_and_frequency_use_higher_digits():
-    assert main.note_index(0) == 0
-    assert main.note_index(3) == 1
-    assert main.note_index(12) == 2
-    assert main.note_frequency(0) == pytest.approx(220.0)
-    assert main.note_frequency(3) == pytest.approx(220.0 * 2 ** (3 / 12))
-    assert main.note_frequency(12) == pytest.approx(220.0 * 2 ** (5 / 12))
-    assert main.note_frequency(27) == pytest.approx(440.0)
-    for n in range(main.N_POINTS):
-        assert 0 <= main.note_index(n) <= 4
-        assert 220.0 <= main.note_frequency(n) <= 800.0
-
-
-def test_leap_from_22_to_100_changes_pitch_class():
-    assert main.note_index(8) != main.note_index(9)
-
-
 def test_note_envelope_is_clickless():
-    wave = main.synth_note(440.0, 1.0, main.BEAT_SEC)
+    wave = main.melody_voice(440.0, 1.0, main.BEAT_SEC)
     assert len(wave) == int(round(main.BEAT_SEC * main.SAMPLE_RATE))
     assert wave[0] == pytest.approx(0.0, abs=1e-9)
     assert wave[-1] == pytest.approx(0.0, abs=1e-9)
@@ -62,34 +45,64 @@ def test_note_envelope_is_clickless():
     assert np.abs(np.diff(wave)).max() < 0.5
 
 
-def test_build_audio_has_one_note_per_beat():
-    audio = main.build_audio(with_echo=False)
-    assert len(audio) == int(round(main.DURATION_SEC * main.SAMPLE_RATE))
+def test_build_audio_is_stereo_with_bass_on_the_first_beat():
+    audio = main.build_audio(with_reverb=False)
+    assert audio.shape == (round(main.DURATION_SEC * main.SAMPLE_RATE), 2)
     assert np.abs(audio).max() <= 0.99
-    onset = int(round(5 * main.BEAT_SEC * main.SAMPLE_RATE))
-    assert abs(audio[onset - 1]) < 1e-6
     window = int(0.15 * main.SAMPLE_RATE)
+    second = int(round(main.event_time(1) * main.SAMPLE_RATE))
     strong = np.sqrt(np.mean(audio[:window] ** 2))
-    weak = np.sqrt(np.mean(audio[onset : onset + window] ** 2))
+    weak = np.sqrt(np.mean(audio[second : second + window] ** 2))
     assert strong > weak * 1.2
 
 
-def test_write_wav_is_16bit_mono(tmp_path):
-    audio = main.build_audio()
+def test_hall_impulse_is_deterministic_and_decays():
+    impulse = main.hall_impulse()
+    assert impulse.shape == (round(main.HALL_IR_SEC * main.SAMPLE_RATE), 2)
+    assert np.array_equal(impulse, main.hall_impulse())
+    assert not np.array_equal(impulse[:, 0], impulse[:, 1])
+    early = np.sqrt(np.mean(impulse[:1000] ** 2))
+    late = np.sqrt(np.mean(impulse[-1000:] ** 2))
+    assert early > late
+
+
+def test_reverb_adds_energy_to_the_tail():
+    audio = main.build_audio(with_reverb=False)
+    wet = main.apply_hall(audio)
+    assert wet.shape == audio.shape
+    tail = int(0.5 * main.SAMPLE_RATE)
+    assert np.sqrt(np.mean(wet[-tail:] ** 2)) > np.sqrt(np.mean(audio[-tail:] ** 2))
+
+
+def test_write_wav_is_16bit_stereo(tmp_path):
+    audio = main.build_audio(with_reverb=False)
     path = tmp_path / "audio.wav"
     main.write_wav(path, audio)
     rate, data = main.wavfile.read(path)
     assert rate == main.SAMPLE_RATE
     assert data.dtype == np.int16
-    assert data.ndim == 1
-    assert len(data) == len(audio)
+    assert data.shape == audio.shape
 
 
-def test_onset_frame_matches_note_time():
-    assert main.onset_frame(0) == 0
-    assert main.onset_frame(1) == round(60 / 162 * 30)
+def test_event_time_applies_viennese_rubato():
+    assert main.event_time(0) == pytest.approx(0.0)
+    assert main.event_time(2) == pytest.approx(2 * main.BEAT_SEC)
+    assert main.event_time(1) == pytest.approx(main.BEAT_SEC * (1 - 0.13))
     for n in range(main.N_POINTS):
-        assert abs(main.onset_frame(n) - n * main.BEAT_SEC * main.FPS) <= 0.5
+        shift = n * main.BEAT_SEC - main.event_time(n)
+        if main.digit_at(n, 0) == 1:
+            assert 0.12 * main.BEAT_SEC <= shift <= 0.15 * main.BEAT_SEC
+        else:
+            assert shift == pytest.approx(0.0)
+
+
+def test_onset_frame_tracks_audio_event():
+    for n in range(main.N_POINTS):
+        assert abs(main.event_time(n) * main.FPS - main.onset_frame(n)) <= 0.5
+        nominal = round(n * main.BEAT_SEC * main.FPS)
+        if main.digit_at(n, 0) == 1:
+            assert 1 <= nominal - main.onset_frame(n) <= 2
+    assert main.onset_frame(1) == round(main.BEAT_SEC * (1 - 0.13) * main.FPS)
     assert main.onset_frame(main.N_POINTS - 1) < main.TOTAL_FRAMES
 
 
@@ -178,3 +191,97 @@ def test_progress_line_reports_percent():
     assert "50/100" in line
     assert "50.0%" in line
     assert main.progress_line(100, 100, 1.0).count("#") == 30
+
+
+def test_chord_progression_cycles_every_eight_bars():
+    assert main.chord_for_bar(0) == (2, 6, 9)
+    assert main.chord_for_bar(1) == (9, 1, 4, 7)
+    assert main.chord_for_bar(4) == (7, 11, 2)
+    assert main.chord_for_bar(8) == main.chord_for_bar(0)
+    for bar in range(main.N_POINTS // 3):
+        chord = main.bar_chord(bar)
+        assert len(chord) == 3
+        assert chord == tuple(sorted(chord))
+        assert all(200.0 <= freq <= 1000.0 for freq in chord)
+
+
+def test_melody_uses_chord_tones_and_climbs_octaves():
+    for n in range(main.N_POINTS):
+        freq = main.melody_note(n)
+        chord = main.chord_for_bar(n // 3)
+        midi = round(69 + 12 * math.log2(freq / 440))
+        assert midi % 12 in chord
+        assert 440.0 <= freq <= 2000.0
+    assert main.melody_octave(0) == 5
+    assert main.melody_octave(1) == 5
+    assert main.melody_octave(9) == 6
+    assert main.melody_octave(18) == 6
+
+
+def test_pan_gains_are_equal_power():
+    left, right = main.pan_gains(0.0)
+    assert left == pytest.approx(math.sqrt(0.5))
+    assert right == pytest.approx(math.sqrt(0.5))
+    assert main.pan_gains(-1.0) == pytest.approx((1.0, 0.0))
+    assert main.pan_gains(1.0) == pytest.approx((0.0, 1.0))
+    left, right = main.pan_gains(0.3)
+    assert left**2 + right**2 == pytest.approx(1.0)
+
+
+def test_lowpass_attenuates_highs():
+    sample_rate = main.SAMPLE_RATE
+    time_axis = np.arange(sample_rate // 10) / sample_rate
+    low = np.sin(2 * np.pi * 80 * time_axis)
+    high = np.sin(2 * np.pi * 4000 * time_axis)
+    low_rms = np.sqrt(np.mean(main.lowpass(low, 250) ** 2))
+    high_rms = np.sqrt(np.mean(main.lowpass(high, 250) ** 2))
+    assert low_rms > 0.5
+    assert high_rms < 0.2 * np.sqrt(np.mean(high**2))
+
+
+def dominant_frequency(signal, sample_rate=main.SAMPLE_RATE):
+    spectrum = np.abs(np.fft.rfft(signal))
+    freqs = np.fft.rfftfreq(len(signal), 1.0 / sample_rate)
+    return freqs[np.argmax(spectrum)]
+
+
+def test_layer_voices_sit_in_their_registers():
+    bass = main.bass_voice(73.42, 1.0, main.BEAT_SEC)
+    chord = main.chord_voice(440.0, 1.0)
+    melody = main.melody_voice(880.0, 0.5, main.BEAT_SEC)
+    assert dominant_frequency(bass) < 150
+    assert 200 < dominant_frequency(chord) < 1000
+    assert dominant_frequency(melody) >= 400
+    assert len(chord) == round(main.CHORD_DURATION_SEC * main.SAMPLE_RATE)
+    assert len(melody) == round(main.BEAT_SEC * main.SAMPLE_RATE)
+
+
+def test_melody_vibrato_modulates_signal():
+    plain = main.melody_voice(880.0, 0.5, main.BEAT_SEC, vibrato_depth=0.0)
+    wobble = main.melody_voice(880.0, 0.5, main.BEAT_SEC)
+    assert np.abs(wobble - plain).max() > 1e-3
+
+
+def test_climaxes_only_on_major_fractal_leaps():
+    assert [n for n in range(main.N_POINTS) if main.is_climax(n)] == [9, 27, 81, 162]
+    shifts = [n for n in range(main.N_POINTS) if main.octave_shift(n)]
+    assert shifts == [n for n in range(1, main.N_POINTS) if n % 9 == 0]
+
+
+def test_arpeggio_is_ten_rising_chord_tones():
+    for n in main.CLIMAX_POINTS:
+        notes = main.arpeggio_notes(n)
+        assert len(notes) == 10
+        assert all(later > earlier for earlier, later in zip(notes, notes[1:]))
+        chord = main.chord_for_bar(n // 3)
+        for freq in notes:
+            midi = round(69 + 12 * math.log2(freq / 440))
+            assert midi % 12 in chord
+
+
+def test_script_entry_point_is_last_definition():
+    from pathlib import Path
+
+    lines = [line.strip() for line in Path(main.__file__).read_text().splitlines() if line.strip()]
+    assert lines[-2] == 'if __name__ == "__main__":'
+    assert lines[-1] == "main()"
