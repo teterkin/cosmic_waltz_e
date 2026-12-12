@@ -1,4 +1,5 @@
 import math
+import os
 
 import numpy as np
 import pytest
@@ -353,6 +354,148 @@ def test_spark_ring_spreads_under_the_spiral_stars():
     assert late > early
     red, green, blue = shot(100, True).getpixel((256, 256))
     assert blue > 150 and green > 150 and red < 120
+
+
+def test_title_cards_follow_the_script_windows():
+    opening = main.active_card(3.0)
+    assert opening[2] == "КОСМИЧЕСКИЙ ВАЛЬС ЧИСЛА e"
+    assert opening[3] == "Математика непрерывного роста в ритме 3/4"
+    for moment in (8.0, 11.99, 27.0, 33.0, 51.0, 60.0, 85.9, 94.0):
+        assert main.active_card(moment) is None
+    assert "2.718" in main.active_card(20.0)[3]
+    assert "младший разряд" in main.active_card(40.0)[3]
+    assert main.active_card(88.0)[2] == "243 числа (3⁵) • 81 такт • D major"
+
+
+def test_title_alpha_fades_in_and_out():
+    assert main.card_alpha(0.0) == pytest.approx(0.0)
+    assert main.card_alpha(0.8) == pytest.approx(1.0)
+    assert main.card_alpha(3.0) == pytest.approx(1.0)
+    assert main.card_alpha(6.2) == pytest.approx(1.0)
+    assert main.card_alpha(6.9) < 0.2
+    assert main.card_alpha(7.0) == pytest.approx(0.0)
+    assert main.card_alpha(8.0) == pytest.approx(0.0)
+    assert main.card_alpha(20.0) == pytest.approx(1.0)
+    ramps = [main.card_alpha(0.0 + step * 0.05) for step in range(16)]
+    assert all(later >= earlier for earlier, later in zip(ramps, ramps[1:]))
+
+
+def test_fade_to_black_ends_exactly_black():
+    assert main.fade_to_black(0.0) == pytest.approx(1.0)
+    assert main.fade_to_black(main.FADE_BLACK_START_SEC) == pytest.approx(1.0)
+    assert main.fade_to_black(main.FADE_BLACK_END_SEC) == pytest.approx(0.0)
+    assert main.fade_to_black(93.0) == pytest.approx(0.0)
+    middle = main.fade_to_black((main.FADE_BLACK_START_SEC + main.FADE_BLACK_END_SEC) / 2)
+    assert 0.0 < middle < 1.0
+
+
+def test_hud_reports_active_point_and_base_e_value():
+    assert main.hud_parts(81) == ("n = 81 | ", "10000", "e", " ≈ 54.60")
+    assert main.hud_parts(0) == ("n = 0 | ", "0", "e", " ≈ 0.00")
+    assert main.hud_parts(5) == ("n = 5 | ", "12", "e", " ≈ 4.72")
+    assert main.hud_visible(7.0) is True
+    assert main.hud_visible(6.99) is False
+    assert main.hud_visible(90.5) is False
+    assert main.hud_point(0) == 0
+    assert main.hud_point(main.onset_frame(1)) == 1
+    assert main.hud_point(main.onset_frame(81)) == 81
+    for frame in (0, 50, 500, 1800):
+        assert main.hud_point(frame) == main.appeared_count(frame) - 1
+
+
+def test_system_font_resolves_and_renders_cyrillic():
+    path = main.resolve_font()
+    assert os.path.exists(path)
+    font = main.load_font(40)
+    mask = font.getmask("Ж")
+    assert mask.size[0] > 0 and mask.size[1] > 0
+    assert main.load_font(40) is font
+
+
+def test_long_card_text_wraps_within_three_lines():
+    font = main.load_font(36)
+    for card in main.TITLE_CARDS:
+        body = card[3]
+        if body is None:
+            continue
+        lines = main.wrap_text(body, font, main.TITLE_TEXT_WIDTH)
+        assert len(lines) <= 3
+        assert all(font.getlength(line) <= main.TITLE_TEXT_WIDTH for line in lines)
+        assert " ".join(lines) == " ".join(body.split())
+
+
+def test_titles_stay_in_the_bottom_third():
+    views = main.camera_view_series()
+
+    def shot(frame, with_titles):
+        return main.render_frame(
+            frame,
+            views[frame],
+            main.rotation(frame),
+            main.appeared_count(frame),
+            width=512,
+            height=512,
+            supersample=2,
+            with_titles=with_titles,
+        )
+
+    titled = np.asarray(shot(90, True))
+    plain = np.asarray(shot(90, False))
+    assert not np.array_equal(titled, plain)
+    cut = int(0.6 * titled.shape[0])
+    assert np.array_equal(titled[:cut], plain[:cut])
+
+
+def test_hud_draws_at_the_bottom_left_and_not_at_the_start():
+    views = main.camera_view_series()
+
+    def shot(frame, with_titles):
+        return main.render_frame(
+            frame,
+            views[frame],
+            main.rotation(frame),
+            main.appeared_count(frame),
+            width=512,
+            height=512,
+            supersample=2,
+            with_titles=with_titles,
+        )
+
+    middle = np.asarray(shot(1500, True))
+    middle_plain = np.asarray(shot(1500, False))
+    assert not np.array_equal(middle, middle_plain)
+    cut = int(0.6 * middle.shape[0])
+    assert np.array_equal(middle[:cut], middle_plain[:cut])
+    assert np.array_equal(shot(0, True), shot(0, False))
+
+
+def test_last_frame_is_black_and_the_fade_darkens():
+    views = main.camera_view_series()
+
+    def mean_brightness(frame):
+        image = main.render_frame(
+            frame,
+            views[frame],
+            main.rotation(frame),
+            main.appeared_count(frame),
+            width=512,
+            height=512,
+            supersample=2,
+        )
+        return float(np.asarray(image).mean())
+
+    assert mean_brightness(2700) > 8.0
+    assert mean_brightness(2780) < mean_brightness(2700) * 0.5
+    black = main.render_frame(
+        2789,
+        views[2789],
+        main.rotation(2789),
+        main.appeared_count(2789),
+        width=512,
+        height=512,
+        supersample=2,
+    )
+    assert int(np.asarray(black).max()) <= 2
 
 
 def test_script_entry_point_is_last_definition():

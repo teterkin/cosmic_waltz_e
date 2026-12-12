@@ -1,12 +1,13 @@
 import bisect
 import math
+import os
 import shutil
 import subprocess
 import sys
 import time
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 from scipy.io import wavfile
 from scipy.signal import fftconvolve, lfilter
 
@@ -335,7 +336,78 @@ GLOW_RADIUS_FACTOR = 3.0
 GLOW_DOWNSCALE = 4
 
 
-def render_frame(frame, view, spin, count, width=WIDTH, height=HEIGHT, supersample=SUPERSAMPLE, with_sparks=True):
+TITLE_COLOR = (242, 247, 255)
+SHADOW_COLOR = (0, 0, 0)
+SHADOW_ALPHA = 110
+TITLE_TOP_FRACTION = 0.72
+HUD_COLOR = (159, 180, 200)
+HUD_ALPHA = 140
+HUD_MARGIN = 40
+HUD_SUBSCRIPT_SIZE = 24
+
+
+def draw_centered(draw, text, font, top, width, alpha):
+    text_width = font.getlength(text)
+    x = (width - text_width) / 2.0
+    draw.text((x + 3, top + 3), text, font=font, fill=SHADOW_COLOR + (int(SHADOW_ALPHA * alpha),))
+    draw.text((x, top), text, font=font, fill=TITLE_COLOR + (int(255 * alpha),))
+
+
+def draw_titles(image, frame):
+    time_sec = frame / FPS
+    card = active_card(time_sec)
+    alpha = card_alpha(time_sec)
+    if card is None or alpha <= 0.0:
+        return image
+    draw = ImageDraw.Draw(image)
+    width, height = image.size
+    top = height * TITLE_TOP_FRACTION
+    if card[2]:
+        font = load_font(card[4])
+        draw_centered(draw, card[2], font, top, width, alpha)
+        top += card[4] * 1.35
+    if card[3]:
+        font = load_font(card[5])
+        for line in wrap_text(card[3], font, TITLE_TEXT_WIDTH):
+            draw_centered(draw, line, font, top, width, alpha)
+            top += card[5] * 1.45
+    return image
+
+
+def draw_hud(image, frame):
+    time_sec = frame / FPS
+    if not hud_visible(time_sec):
+        return image
+    prefix, digits, subscript, tail = hud_parts(hud_point(frame))
+    draw = ImageDraw.Draw(image)
+    font = load_font(36)
+    sub_font = load_font(HUD_SUBSCRIPT_SIZE)
+    width, height = image.size
+    x = HUD_MARGIN
+    baseline = height - HUD_MARGIN - 36
+    for text, active_font, offset in (
+        (prefix, font, 0),
+        (digits, font, 0),
+        (subscript, sub_font, 14),
+        (tail, font, 0),
+    ):
+        draw.text((x + 2, baseline + offset + 2), text, font=active_font, fill=SHADOW_COLOR + (SHADOW_ALPHA,))
+        draw.text((x, baseline + offset), text, font=active_font, fill=HUD_COLOR + (HUD_ALPHA,))
+        x += active_font.getlength(text)
+    return image
+
+
+def render_frame(
+    frame,
+    view,
+    spin,
+    count,
+    width=WIDTH,
+    height=HEIGHT,
+    supersample=SUPERSAMPLE,
+    with_sparks=True,
+    with_titles=True,
+):
     size = (width * supersample, height * supersample)
     base = Image.new("RGB", size, BACKGROUND)
     sparks = Image.new("RGBA", size, (0, 0, 0, 0))
@@ -373,6 +445,12 @@ def render_frame(frame, view, spin, count, width=WIDTH, height=HEIGHT, supersamp
     image = Image.alpha_composite(base.convert("RGBA"), sparks)
     image = Image.alpha_composite(image, glow.resize(size, Image.Resampling.BILINEAR))
     image = Image.alpha_composite(image, core)
+    if with_titles:
+        image = draw_titles(image, frame)
+        image = draw_hud(image, frame)
+    fade = fade_to_black(frame / FPS)
+    if fade < 1.0:
+        image = ImageEnhance.Brightness(image).enhance(max(0.0, fade))
     return image.convert("RGB")
 
 
@@ -537,6 +615,113 @@ def sparks_at(frame):
             x, y = spark_position(angle, speed, progress)
             sparks.append((x, y, size, spark_color(index), spark_alpha(progress)))
     return sparks
+
+
+TITLE_CARDS = (
+    (0.0, 7.0, "КОСМИЧЕСКИЙ ВАЛЬС ЧИСЛА e", "Математика непрерывного роста в ритме 3/4", 96, 38),
+    (
+        12.0,
+        26.0,
+        None,
+        "Число e ≈ 2.718 управляет всем, что растёт или остывает непрерывно. "
+        "Запись чисел по основанию e требует трёх цифр (0, 1, 2) и рождает фрактал "
+        "в ритме раз-два-три.",
+        96,
+        36,
+    ),
+    (
+        34.0,
+        50.0,
+        None,
+        "Каждая звезда — это нота из самой формулы: младший разряд ведёт шаг вальса, "
+        "старшие — мелодию, а переходы разрядов вызывают переливы арфы.",
+        96,
+        36,
+    ),
+    (86.0, 93.0, "243 числа (3⁵) • 81 такт • D major", None, 48, 36),
+)
+
+
+def active_card(time_sec):
+    for card in TITLE_CARDS:
+        if card[0] <= time_sec < card[1]:
+            return card
+    return None
+
+
+TITLE_FADE_SEC = 0.8
+FADE_BLACK_START_SEC = 90.5
+FADE_BLACK_END_SEC = DURATION_SEC - 1.0 / FPS
+
+
+def card_alpha(time_sec):
+    card = active_card(time_sec)
+    if card is None:
+        return 0.0
+    fade = min((time_sec - card[0]) / TITLE_FADE_SEC, (card[1] - time_sec) / TITLE_FADE_SEC)
+    return max(0.0, min(1.0, fade))
+
+
+def fade_to_black(time_sec):
+    if time_sec <= FADE_BLACK_START_SEC:
+        return 1.0
+    if time_sec >= FADE_BLACK_END_SEC:
+        return 0.0
+    return (FADE_BLACK_END_SEC - time_sec) / (FADE_BLACK_END_SEC - FADE_BLACK_START_SEC)
+
+
+HUD_START_SEC = 7.0
+HUD_END_SEC = FADE_BLACK_START_SEC
+
+
+def hud_parts(n):
+    digits = "".join(str(digit) for digit in reversed(ternary_digits(n)))
+    return f"n = {n} | ", digits, "e", f" ≈ {radius(n):.2f}"
+
+
+def hud_visible(time_sec):
+    return HUD_START_SEC <= time_sec < HUD_END_SEC
+
+
+def hud_point(frame):
+    return max(0, appeared_count(frame) - 1)
+
+
+FONT_CANDIDATES = (
+    "/System/Library/Fonts/HelveticaNeue.ttc",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+)
+FONT_CACHE = {}
+TITLE_TEXT_WIDTH = 1740
+
+
+def resolve_font():
+    for path in FONT_CANDIDATES:
+        if os.path.exists(path):
+            return path
+    raise SystemExit("no Cyrillic-capable system font found in " + ", ".join(FONT_CANDIDATES))
+
+
+def load_font(size):
+    if size not in FONT_CACHE:
+        FONT_CACHE[size] = ImageFont.truetype(resolve_font(), size)
+    return FONT_CACHE[size]
+
+
+def wrap_text(text, font, max_width):
+    lines = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}".strip()
+        if current and font.getlength(candidate) > max_width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines
 
 
 if __name__ == "__main__":
