@@ -107,10 +107,12 @@ def test_onset_frame_tracks_audio_event():
     assert main.onset_frame(main.N_POINTS - 1) < main.TOTAL_FRAMES
 
 
-def test_rotation_is_linear_in_time():
+def test_rotation_is_linear_and_turns_clockwise():
     assert main.rotation(0) == pytest.approx(0.0)
-    assert main.rotation(main.FPS) == pytest.approx(2 * math.pi / 30)
-    assert main.rotation(main.FPS * 30) == pytest.approx(2 * math.pi)
+    assert main.rotation(main.FPS) == pytest.approx(-2 * math.pi / 30)
+    assert main.rotation(main.FPS * 30) == pytest.approx(-2 * math.pi)
+    quarter = main.rotation(main.FPS * main.ROTATION_PERIOD_SEC / 4)
+    assert quarter == pytest.approx(-math.pi / 2)
 
 
 def test_camera_pulls_back_monotonically():

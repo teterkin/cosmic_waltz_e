@@ -285,7 +285,7 @@ def onset_frame(n):
 
 
 def rotation(frame):
-    return 2.0 * math.pi * frame / (ROTATION_PERIOD_SEC * FPS)
+    return -2.0 * math.pi * frame / (ROTATION_PERIOD_SEC * FPS)
 
 
 def camera_view_series(n_frames=TOTAL_FRAMES):

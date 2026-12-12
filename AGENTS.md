@@ -5,6 +5,7 @@
 - Установка окружения: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
 - Тесты: `.venv/bin/python -m pytest -q`
 - Запуск генератора: `.venv/bin/python main.py`
+- HD-рендер: `.venv/bin/python main.py --hd` (1920×1080, отдельный файл)
 - Проверка медиа: `ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate,sample_rate -show_entries format=duration -of json cosmic_waltz_e.mp4`
 - Линтера и тайпчекера в проекте нет.
 
@@ -22,6 +23,11 @@
 
 ## Инварианты предметной области
 
+- `rotation(frame)` отрицательный: спираль вращается по часовой стрелке,
+  период 30 с. Знак не менять без отдельного решения — направление выбрано
+  осознанно.
+- `--hd` даёт 1920×1080 и пишет `cosmic_waltz_e_hd.mp4`; проекция центрируется
+  по `min(width, height)`, поэтому спираль круглая на любом аспекте.
 - Время события задаёт только `event_time(n)`: доля `d_0 = 1` приходит на 13%
   раньше (`RUBATO_EARLY`), остальные доли стоят на сетке. Кадр вспышки —
   `onset_frame(n) = round(event_time(n) * FPS)`, поэтому звук и картинка не

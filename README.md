@@ -16,11 +16,13 @@ python3 -m venv .venv
 ## Использование
 
 ```sh
-.venv/bin/python main.py
+.venv/bin/python main.py        # 1080×1080 → cosmic_waltz_e.mp4
+.venv/bin/python main.py --hd   # 1920×1080 → cosmic_waltz_e_hd.mp4
 ```
 
-Скрипт создаёт `cosmic_waltz_e.mp4` (1080×1080, 30 FPS, 93 с) и
-`temp_audio.wav` (44100 Гц, 16-bit PCM, стерео).
+Скрипт создаёт видео (30 FPS, 93 с) и `temp_audio.wav` (44100 Гц, 16-bit PCM,
+стерео). В режиме `--hd` спираль вписывается в высоту кадра, по бокам
+остаётся космос.
 
 Настройки — в блоке констант вверху `main.py`: `N_POINTS`, `BPM`, `FPS`,
 `WIDTH`, `HEIGHT`, `SUPERSAMPLE`, `MIN_VIEW`, `OUTPUT_FILE`.
@@ -62,6 +64,8 @@ I–V7–V7–I–IV–I–V7–I (D–A7–A7–D–G–D–A7–D), такт �
 
 Зал — свёртка с синтетическим стерео-импульсным откликом 2.4 с (фиксированный
 seed), wet 25% / dry 75%, через `scipy.signal.fftconvolve`.
+
+Спираль вращается по часовой стрелке с периодом 30 с.
 
 Камера начинает с `MIN_VIEW = 8.0`, затем плавно отъезжает, отслеживая
 бегущий максимум радиуса с запасом 15% (`view_radius` с экспоненциальным
